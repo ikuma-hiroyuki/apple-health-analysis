@@ -69,3 +69,70 @@ def stream_hourly_means(xml_path: Path, target_type: str,
                 root.clear()
     root.clear()
     return dict(bucket)
+
+
+def stream_workout_daily_trimp(xml_path, max_hr: float, progress_label: str = "TRIMP"):
+    """Two-pass workout TRIMP aggregation by date.
+
+    Pass 1: collect all Workout windows.
+    Pass 2: scan HR records and bin into matching workout windows by date.
+    Uses Edwards 5-zone weighting (zones 1..5 weight = 1..5).
+    """
+    from collections import defaultdict
+    from datetime import datetime
+    import sys
+    import xml.etree.ElementTree as ET
+
+    # Pass 1: workouts
+    workouts = []
+    print(f"# {progress_label} pass 1/2: workouts", file=sys.stderr)
+    ctx = ET.iterparse(str(xml_path), events=("start", "end"))
+    _, root = next(ctx)
+    for event, elem in ctx:
+        if event != "end":
+            continue
+        if elem.tag == "Workout":
+            try:
+                s = datetime.strptime(elem.get("startDate", "")[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+                e = datetime.strptime(elem.get("endDate", "")[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+            except ValueError:
+                elem.clear()
+                continue
+            workouts.append((s, e, elem.get("startDate", "")[:10]))
+        elem.clear()
+    root.clear()
+    workouts.sort()
+    print(f"#   found {len(workouts):,} workouts", file=sys.stderr)
+
+    # Pass 2: HR samples
+    daily_trimp: dict = defaultdict(float)
+    print(f"# {progress_label} pass 2/2: HR samples", file=sys.stderr)
+    ctx = ET.iterparse(str(xml_path), events=("start", "end"))
+    _, root = next(ctx)
+    n = 0
+    for event, elem in ctx:
+        if event != "end" or elem.tag != "Record":
+            if event == "end":
+                elem.clear()
+            continue
+        n += 1
+        if elem.get("type") == "HKQuantityTypeIdentifierHeartRate":
+            try:
+                ts = datetime.strptime(elem.get("startDate", "")[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+                hr = float(elem.get("value", ""))
+            except (ValueError, TypeError):
+                elem.clear()
+                continue
+            for ws, we, wd in workouts:
+                if ws <= ts <= we:
+                    pct = hr / max_hr
+                    zw = (1 if pct < 0.6 else 2 if pct < 0.7 else 3 if pct < 0.8 else 4 if pct < 0.9 else 5)
+                    daily_trimp[wd] += zw / 60
+                    break
+                if ws > ts:
+                    break
+        elem.clear()
+        if n % 200_000 == 0:
+            root.clear()
+    root.clear()
+    return dict(daily_trimp)

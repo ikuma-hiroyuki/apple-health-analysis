@@ -31,49 +31,13 @@ from pathlib import Path
 from statistics import mean
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _common.xml_stream import stream_workout_daily_trimp  # noqa: E402
+
+
 def parse_daily_trimp(xml_path: Path, max_hr: float) -> dict[str, float]:
-    daily: dict[str, float] = defaultdict(float)
-    print(f"# Parsing TRIMP", file=sys.stderr)
-    context = ET.iterparse(str(xml_path), events=("start", "end"))
-    _, root = next(context)
-    workouts = []
-    n = 0
-    for event, elem in context:
-        if event != "end":
-            continue
-        if elem.tag == "Workout":
-            try:
-                s = datetime.strptime(elem.get("startDate", "")[:19], "%Y-%m-%d %H:%M:%S").timestamp()
-                e = datetime.strptime(elem.get("endDate", "")[:19], "%Y-%m-%d %H:%M:%S").timestamp()
-            except ValueError:
-                elem.clear(); continue
-            workouts.append((s, e, elem.get("startDate", "")[:10]))
-            elem.clear()
-        elif elem.tag == "Record" and elem.get("type") == "HKQuantityTypeIdentifierHeartRate":
-            n += 1
-            try:
-                ts = datetime.strptime(elem.get("startDate", "")[:19], "%Y-%m-%d %H:%M:%S").timestamp()
-                hr = float(elem.get("value", ""))
-            except (ValueError, TypeError):
-                elem.clear(); continue
-            for ws, we, wd in workouts:
-                if ws <= ts <= we:
-                    # Edwards 5-zone weight
-                    pct = hr / max_hr
-                    if pct < 0.6: zw = 1
-                    elif pct < 0.7: zw = 2
-                    elif pct < 0.8: zw = 3
-                    elif pct < 0.9: zw = 4
-                    else: zw = 5
-                    daily[wd] += zw / 60
-                    break
-            elem.clear()
-            if n % 200_000 == 0:
-                root.clear()
-        else:
-            elem.clear()
-    root.clear()
-    return dict(daily)
+    """Delegate to shared 2-pass scanner (see _common/xml_stream.py)."""
+    return stream_workout_daily_trimp(xml_path, max_hr, progress_label="Banister TRIMP")
 
 
 def fitness_fatigue_convolution(trimp: list[float], tau_fitness: float = 45.0,

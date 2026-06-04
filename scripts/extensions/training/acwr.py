@@ -32,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _common.ewma import ewma  # noqa: E402
+from _common.xml_stream import stream_workout_daily_trimp  # noqa: E402
 
 ACUTE_DAYS = 7
 CHRONIC_DAYS = 28
@@ -41,59 +42,9 @@ def tanaka_max_hr(age: float) -> float:
     return 208 - 0.7 * age
 
 
-def trimp_zone_weight(hr: float, max_hr: float) -> int:
-    """Edwards 5-zone weighting (zone 1=1, ..., zone 5=5)."""
-    pct = hr / max_hr
-    if pct < 0.6: return 1
-    if pct < 0.7: return 2
-    if pct < 0.8: return 3
-    if pct < 0.9: return 4
-    return 5
-
-
-def parse_workout_trimp(xml_path: Path, max_hr: float) -> dict[str, float]:
-    """Per-day TRIMP sum."""
-    daily_trimp: dict[str, float] = defaultdict(float)
-    n = 0
-    print(f"# Parsing workouts + HR samples", file=sys.stderr)
-    context = ET.iterparse(str(xml_path), events=("start", "end"))
-    _, root = next(context)
-    workout_windows = []
-    for event, elem in context:
-        if event != "end":
-            continue
-        if elem.tag == "Workout":
-            try:
-                s = datetime.strptime(elem.get("startDate", "")[:19], "%Y-%m-%d %H:%M:%S").timestamp()
-                e = datetime.strptime(elem.get("endDate", "")[:19], "%Y-%m-%d %H:%M:%S").timestamp()
-            except ValueError:
-                elem.clear(); continue
-            workout_windows.append((s, e, elem.get("startDate", "")[:10]))
-            elem.clear()
-        elif elem.tag == "Record" and elem.get("type") == "HKQuantityTypeIdentifierHeartRate":
-            n += 1
-            try:
-                ts = datetime.strptime(elem.get("startDate", "")[:19], "%Y-%m-%d %H:%M:%S").timestamp()
-                hr = float(elem.get("value", ""))
-            except (ValueError, TypeError):
-                elem.clear(); continue
-            for ws, we, wd in workout_windows:
-                if ws <= ts <= we:
-                    # Assume 1-minute sample interval; for finer granularity sum minutes_per_sample
-                    daily_trimp[wd] += trimp_zone_weight(hr, max_hr) / 60  # convert seconds→minutes approx
-                    break
-            elem.clear()
-            if n % 200_000 == 0:
-                root.clear()
-        else:
-            elem.clear()
-    root.clear()
-    return dict(daily_trimp)
-
-
 def analyze(xml_path: Path, age: float) -> dict:
     max_hr = tanaka_max_hr(age)
-    trimp = parse_workout_trimp(xml_path, max_hr)
+    trimp = stream_workout_daily_trimp(xml_path, max_hr, progress_label="ACWR")
     if len(trimp) < CHRONIC_DAYS:
         return {"method": "EWMA ACWR (Williams 2017)",
                 "error": f"need >= {CHRONIC_DAYS} workout days, got {len(trimp)}"}
